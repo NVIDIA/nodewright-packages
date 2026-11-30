@@ -41,7 +41,8 @@ if [ -f "${MODULES_LOAD_FILE}" ] \
    && [ -f "${MEMLOCK_LIMITS_FILE}" ] \
    && [ -f "${CONTAINERD_DROPIN_FILE}" ] \
    && [ -f "${KUBELET_DROPIN_FILE}" ]; then
-  if [ -n "${SKIP_SYSTEM_OPERATIONS:-}" ] || lsmod | grep -q '^ib_umad'; then
+  # /sys/module, not `lsmod | grep -q`: see check_ib_rdma.sh.
+  if [ -n "${SKIP_SYSTEM_OPERATIONS:-}" ] || [ -d /sys/module/ib_umad ]; then
     echo "configure_ib_rdma: already configured, skipping"
     exit 0
   fi
