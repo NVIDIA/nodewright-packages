@@ -35,6 +35,12 @@
 # This step checks tuned's pieces are in place and regenerates with
 # update-bootloader --refresh. No drop-in: SUSE never reads /etc/default/grub.d/.
 #
+# SUSE with grub2-bls or systemd-boot: there is no grub.cfg, and tuned has no integration
+# for these loaders, though it still writes bootcmdline. update-bootloader runs sdbootutil,
+# which builds every boot entry's options from /etc/kernel/cmdline plus the drop-ins in
+# /etc/kernel/cmdline.d/. This step writes TUNED_BOOT_CMDLINE to a drop-in there and
+# refreshes. /etc/kernel/cmdline itself is never touched.
+#
 # RHEL-family grub2-mkconfig ignores /etc/default/grub.d/ too and is not supported. The
 # package as a whole falls back to os/common profiles on untested distributions, so this
 # step cannot assume the OS gate happened upstream and checks for itself. It fails rather
@@ -62,6 +68,9 @@ TUNED_BOOTCMDLINE="${TUNED_BOOTCMDLINE:-/etc/tuned/bootcmdline}"
 OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
 GRUB_DEFAULTS="${GRUB_DEFAULTS:-/etc/default/grub}"
 BOOTLOADER_SYSCONFIG="${BOOTLOADER_SYSCONFIG:-/etc/sysconfig/bootloader}"
+# No marker line inside: sdbootutil versions before comment support pass every line of a
+# drop-in to the kernel, so the filename alone identifies the file as this package's.
+KERNEL_CMDLINE_DROPIN="${KERNEL_CMDLINE_DROPIN:-/etc/kernel/cmdline.d/99-nvidia-tuned.conf}"
 
 # Identifies a drop-in this package owns. The eks and aks services write their own
 # grub.d file from inside the tuned profile; scoping removal to our marker keeps this
@@ -217,10 +226,56 @@ refresh_bootloader() {
     update-bootloader --refresh
 }
 
+# Returns 0 when sdbootutil reads /etc/kernel/cmdline.d/. sdbootutil is a shell script
+# and every version that reads the drop-ins names that path in its source, from the first
+# (openSUSE/sdbootutil ff5ea17) on; it carries no version number to compare instead.
+sdbootutil_reads_dropins() {
+    local path
+    path="$(command -v sdbootutil 2>/dev/null)" || return 1
+    grep -qF 'kernel/cmdline.d' "${path}"
+}
+
+# Writes (or, with no content, removes) the cmdline.d drop-in and refreshes the boot
+# entries, putting the previous drop-in back if the refresh fails.
+apply_kernel_cmdline_dropin() {
+    local content="$1" backup=""
+
+    if [[ -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
+        backup="$(mktemp)"
+        cp "${KERNEL_CMDLINE_DROPIN}" "${backup}"
+    fi
+
+    if [[ -n "${content}" ]]; then
+        mkdir -p "$(dirname "${KERNEL_CMDLINE_DROPIN}")"
+        printf '%s\n' "${content}" > "${KERNEL_CMDLINE_DROPIN}"
+    else
+        rm -f "${KERNEL_CMDLINE_DROPIN}"
+    fi
+
+    if ! refresh_bootloader; then
+        if [[ -n "${backup}" ]]; then
+            mv "${backup}" "${KERNEL_CMDLINE_DROPIN}"
+        else
+            rm -f "${KERNEL_CMDLINE_DROPIN}"
+        fi
+        echo "ERROR: could not refresh the boot entries; restored the previous state of ${KERNEL_CMDLINE_DROPIN}"
+        exit 1
+    fi
+
+    if [[ -n "${backup}" ]]; then
+        rm -f "${backup}"
+    fi
+}
+
 # Drop a drop-in this package previously wrote. Called when the service gate stops
 # matching, so a custom resource switched from rke2 to a no-reboot service does not keep
 # contributing the old cmdline on every future boot with no package owning it.
 remove_dropin() {
+    if [[ "${1:-}" == suse && -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
+        apply_kernel_cmdline_dropin ""
+        echo "Removed ${KERNEL_CMDLINE_DROPIN}; a reboot is required to drop the profile cmdline"
+    fi
+
     dropin_is_ours || return 0
 
     # SUSE grub2-mkconfig never read it, so there is no generated config to update.
@@ -277,11 +332,9 @@ ERROR: This node's bootloader is not one this step can configure.
 
   Detected: LOADER_TYPE=${1:-<unset>} in ${BOOTLOADER_SYSCONFIG} on $(os_pretty_name)
 
-  On SUSE the step relies on tuned's grub2 integration: /etc/grub.d/00_tuned and the
-  \$tuned_params reference tuned adds to ${GRUB_DEFAULTS}. Only LOADER_TYPE grub2 and
-  grub2-efi generate grub.cfg from those. grub2-bls and systemd-boot build their kernel
-  command line from boot entries instead, so the profile's arguments would never reach the
-  booted kernel.
+  On SUSE the step supports LOADER_TYPE grub2 and grub2-efi, through tuned's grub2
+  integration, and grub2-bls and systemd-boot, through a drop-in in /etc/kernel/cmdline.d/
+  that sdbootutil adds to every boot entry. Any other loader, or none, is not configured.
 
   Set CONFIGURE_BOOTLOADER=false in the package env on the custom resource to skip this
   step and its checks, and set the kernel arguments by another route.
@@ -348,16 +401,68 @@ configure_dropin() {
     echo "Wrote ${TUNED_GRUB_DROPIN}; a reboot is required for the profile cmdline to take effect"
 }
 
+# A variable tuned resolved into bootcmdline from the active profile chain, or empty.
+tuned_bootcmdline_value() {
+    local var="$1"
+    (
+        set +u
+        # shellcheck source=/dev/null
+        . "${TUNED_BOOTCMDLINE}" 2>/dev/null
+        printf '%s' "${!var:-}"
+    )
+}
+
+# SUSE grub2-bls and systemd-boot: hand tuned's cmdline to sdbootutil as a drop-in.
+configure_bls() {
+    local cmdline
+    cmdline="$(tuned_bootcmdline_value TUNED_BOOT_CMDLINE)"
+
+    # Fatal here, unlike grub2: nothing reads bootcmdline at refresh time on these
+    # loaders, so a drop-in written from an empty value would stay empty.
+    if [[ -z "${cmdline//[[:space:]]/}" ]]; then
+        echo "ERROR: ${TUNED_BOOTCMDLINE} sets no TUNED_BOOT_CMDLINE, so there is nothing to add to the boot entries."
+        echo "  Check that tuned applied the profile (tuned-adm active) and that its chain carries a [bootloader] stanza."
+        exit 1
+    fi
+
+    if ! sdbootutil_reads_dropins; then
+        cat <<EOF
+ERROR: sdbootutil is missing or does not read /etc/kernel/cmdline.d/, so the profile's
+  [bootloader] cmdline cannot reach the boot entries.
+
+  Detected: LOADER_TYPE=$(bootloader_loader_type) in ${BOOTLOADER_SYSCONFIG} on $(os_pretty_name)
+
+  This step never edits /etc/kernel/cmdline. Update sdbootutil to a version that reads
+  cmdline.d drop-ins, or set CONFIGURE_BOOTLOADER=false in the package env on the custom
+  resource to skip this step and its checks, and set the kernel arguments by another route.
+EOF
+        exit 1
+    fi
+
+    if [[ -n "$(tuned_bootcmdline_value TUNED_BOOT_INITRD_ADD)" ]]; then
+        echo "WARNING: the profile sets an initrd overlay (TUNED_BOOT_INITRD_ADD); it is not applied on LOADER_TYPE=$(bootloader_loader_type)"
+    fi
+
+    # Rewritten and refreshed on every pass, as on grub2, so an intent change lands.
+    apply_kernel_cmdline_dropin "${cmdline}"
+    echo "Wrote ${KERNEL_CMDLINE_DROPIN} and refreshed the boot entries; a reboot is required for the profile cmdline to take effect"
+}
+
 # SUSE: tuned already wires its cmdline into /etc/default/grub and /etc/grub.d/00_tuned,
-# so only confirm that and regenerate grub.cfg from it.
+# so only confirm that and regenerate grub.cfg from it. BLS loaders go through cmdline.d.
 configure_tuned_native() {
     local loader
 
-    remove_dropin suse
-
     loader="$(bootloader_loader_type)"
     case "${loader}" in
-        grub2 | grub2-efi) ;;
+        grub2 | grub2-efi) remove_dropin suse ;;
+        grub2-bls | systemd-boot)
+            if dropin_is_ours; then
+                rm -f "${TUNED_GRUB_DROPIN}"
+            fi
+            configure_bls
+            return
+            ;;
         *) fail_unsupported_loader "${loader}" ;;
     esac
 

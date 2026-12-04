@@ -19,7 +19,9 @@
 # Test double for SUSE's update-bootloader. `--refresh` regenerates GRUB_CFG the way
 # grub2-mkconfig does for the two parts the bootloader step depends on: tuned's
 # /etc/grub.d/00_tuned sets tuned_params and tuned_initrd from bootcmdline, and 10_linux
-# puts GRUB_CMDLINE_LINUX_DEFAULT from the defaults file on the linux line.
+# puts GRUB_CMDLINE_LINUX_DEFAULT from the defaults file on the linux line. With LOADER_TYPE
+# grub2-bls or systemd-boot it writes FAKE_BLS_ENTRY instead, the way sdbootutil
+# update-all-entries does: options from /etc/kernel/cmdline plus the cmdline.d drop-ins.
 
 set -euo pipefail
 
@@ -33,6 +35,20 @@ touch /tmp/update-bootloader.ran
 if [[ -n "${FAKE_UPDATE_BOOTLOADER_FAIL:-}" ]]; then
     echo "error: cannot write /boot/grub2/grub.cfg.new" >&2
     exit 1
+fi
+
+loader="$(
+    set +u
+    # shellcheck source=/dev/null
+    . "${BOOTLOADER_SYSCONFIG:-/etc/sysconfig/bootloader}" 2>/dev/null
+    printf '%s' "${LOADER_TYPE:-}"
+)"
+if [[ "${loader}" == grub2-bls || "${loader}" == systemd-boot ]]; then
+    dropin_dir="$(dirname "${KERNEL_CMDLINE_DROPIN:-/etc/kernel/cmdline.d/99-nvidia-tuned.conf}")"
+    # An empty or missing cmdline.d leaves the glob unmatched; cat still prints the rest.
+    options="$({ cat "${KERNEL_CMDLINE:-/etc/kernel/cmdline}" "${dropin_dir}"/* 2>/dev/null || true; } | tr '\n' ' ')"
+    printf 'title SLES\noptions %s\n' "${options}" > "${FAKE_BLS_ENTRY:-/tmp/bls-entry.conf}"
+    exit 0
 fi
 
 cmdline="$(

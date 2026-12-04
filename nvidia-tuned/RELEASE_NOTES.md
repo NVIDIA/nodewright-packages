@@ -20,6 +20,22 @@ example is not itself picked up as release notes):
     - Notable behavior change worth calling out.
 -->
 
+## 0.12.0
+
+### grub2-bls and systemd-boot on SUSE
+
+The `configure-bootloader` step now supports SUSE nodes whose `/etc/sysconfig/bootloader`
+sets `LOADER_TYPE` to `grub2-bls` or `systemd-boot`. Until now it failed there and those
+nodes needed `CONFIGURE_BOOTLOADER=false`. The step writes the profile's cmdline from
+`/etc/tuned/bootcmdline` to `/etc/kernel/cmdline.d/99-nvidia-tuned.conf` and runs
+`update-bootloader --refresh`, which rebuilds the boot entries through `sdbootutil`.
+`/etc/kernel/cmdline` is never edited. Uninstall removes the drop-in and refreshes again.
+
+Upgrade note: the step requires an `sdbootutil` that reads `/etc/kernel/cmdline.d/`
+drop-ins and fails without one; update `sdbootutil` or keep `CONFIGURE_BOOTLOADER=false`
+on such nodes. A profile's initrd overlay is not applied on these loaders. `grub2` and
+`grub2-efi` nodes are unchanged.
+
 ## 0.11.0
 
 ### SUSE support

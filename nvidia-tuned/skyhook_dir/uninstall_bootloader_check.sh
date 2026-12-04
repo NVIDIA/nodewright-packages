@@ -16,8 +16,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Verifies uninstall_bootloader.sh removed the grub.d drop-in and, on SUSE, that grub.cfg
-# no longer sets tuned_params or tuned_initrd when the node boots from it.
+# Verifies uninstall_bootloader.sh removed the grub.d drop-in and the cmdline.d drop-in and,
+# on SUSE, that grub.cfg no longer sets tuned_params or tuned_initrd when the node boots
+# from it.
 #
 # A non-zero exit is the signal here, so this script does not use `set -e`; expected
 # failures are handled explicitly.
@@ -33,6 +34,7 @@ TUNED_GRUB_DROPIN="${TUNED_GRUB_DROPIN:-/etc/default/grub.d/99-nvidia-tuned-cmdl
 OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
 GRUB_CFG="${GRUB_CFG:-/boot/grub2/grub.cfg}"
 BOOTLOADER_SYSCONFIG="${BOOTLOADER_SYSCONFIG:-/etc/sysconfig/bootloader}"
+KERNEL_CMDLINE_DROPIN="${KERNEL_CMDLINE_DROPIN:-/etc/kernel/cmdline.d/99-nvidia-tuned.conf}"
 
 DROPIN_MARKER="Managed by the nvidia-tuned Skyhook package (configure_bootloader.sh)"
 
@@ -75,6 +77,12 @@ main() {
     # not a failed uninstall.
     if [[ -f "${TUNED_GRUB_DROPIN}" ]] && grep -qF "${DROPIN_MARKER}" "${TUNED_GRUB_DROPIN}"; then
         echo "ERROR: ${TUNED_GRUB_DROPIN} still present"
+        exit 1
+    fi
+
+    # The filename is this package's, so mere existence is a failed uninstall.
+    if [[ -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
+        echo "ERROR: ${KERNEL_CMDLINE_DROPIN} still present, so the next boot keeps the profile's cmdline"
         exit 1
     fi
 
