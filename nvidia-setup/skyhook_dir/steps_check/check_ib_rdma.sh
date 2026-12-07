@@ -42,7 +42,9 @@ if [ "${missing}" -ne 0 ]; then
 fi
 
 if [ -z "${SKIP_SYSTEM_OPERATIONS:-}" ]; then
-  if ! lsmod | grep -q '^ib_umad'; then
+  # Not `lsmod | grep -q`: grep -q exits on the first match, lsmod can then die
+  # of SIGPIPE, and pipefail turns that match into a false "not loaded".
+  if [ ! -d /sys/module/ib_umad ]; then
     echo "check_ib_rdma: ib_umad kernel module not loaded" >&2
     exit 1
   fi

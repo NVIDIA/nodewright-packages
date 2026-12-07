@@ -5,12 +5,26 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.11.0] - 2026-11-30
+
+### Bug Fixes
+
+- *(nvidia-setup)* Check ib_umad via /sys/module, not lsmod | grep -q 
+
+### New Features
+
+- *(nvidia-setup)* Kernel catalog with lts/hwe tracks per Ubuntu release 
+
+
 ## [0.10.0] - 2026-11-02
 
 ### New Features
 
 - *(nvidia-setup)* Set container toolkit device-isolation keys; add aks-any and oci-any 
 
+### Other Tasks
+
+- *(nvidia-setup)* Changelog for 0.10.0
 
 ## [0.9.0] - 2026-10-30
 
