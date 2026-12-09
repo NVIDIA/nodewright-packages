@@ -18,7 +18,7 @@
 // runs it on the host with the lifecycle step as its argument, as config.json
 // names it:
 //
-//	nvidia-driver config | config-check | post-interrupt-check | uninstall | uninstall-check
+//	nvidia-driver config | config-check | post-interrupt | post-interrupt-check | uninstall | uninstall-check
 package main
 
 import (
@@ -63,6 +63,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	steps := map[string]func(context.Context) error{
 		"config":               d.Config,
 		"config-check":         d.ConfigCheck,
+		"post-interrupt":       d.PostInterrupt,
 		"post-interrupt-check": d.PostInterruptCheck,
 		"uninstall":            d.Uninstall,
 		"uninstall-check":      d.UninstallCheck,

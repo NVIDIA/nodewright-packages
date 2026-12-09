@@ -19,10 +19,15 @@
 # Test stand-in for a GPU host with NVIDIA's CUDA apt repository.
 #
 #   fake_host.sh setup    Replace the apt sources with a local flat repository of
-#                         fake driver packages, and create fake PCI devices and a
-#                         boot ID under ${FAKE_ROOT}. FAKE_GPUS sets the GPU count.
-#   fake_host.sh reboot   Load the module DKMS built for the running kernel and
-#                         change the boot ID, as a reboot would.
+#                         fake driver packages, create fake PCI devices and a
+#                         boot ID under ${FAKE_ROOT}, and put modinfo, modprobe
+#                         and rmmod for them first in PATH. FAKE_GPUS sets the
+#                         GPU count.
+#   fake_host.sh reboot   End the fake processes, unload every module, load the
+#                         module DKMS built for the running kernel and change the
+#                         boot ID, as a reboot would.
+#   fake_host.sh modinfo | modprobe | rmmod ARGS
+#                         What the fake tools setup installs run.
 #   fake_host.sh index    Index the repositories again, after a test removes a
 #                         package from one.
 #   fake_host.sh kill     SIGKILL the step and the apt, dpkg and DKMS processes
@@ -443,6 +448,111 @@ setup() {
   fake_pci 0000:80:00.0 0x10de 0x068000
   fake_pci 0000:81:00.0 0x15b3 0x020700
   new_boot
+  kmod_tools
+}
+
+# kmod_tools: modinfo, modprobe and rmmod in /usr/local/sbin, ahead of kmod's,
+# that run this script's fakes of them on ${FAKE_ROOT}.
+kmod_tools() {
+  local tool self
+  self="$(realpath "$0")"
+  for tool in modinfo modprobe rmmod; do
+    printf '#!/bin/sh\nFAKE_ROOT=%s exec %s %s "$@"\n' "${ROOT}" "${self}" "${tool}" > "/usr/local/sbin/${tool}"
+    chmod 0755 "/usr/local/sbin/${tool}"
+  done
+}
+
+# built_module: the version of the nvidia module DKMS built for the running
+# kernel, which is the one modprobe loads; nothing when there is none.
+built_module() {
+  local tree version=""
+  for tree in /var/lib/dkms/nvidia/*/"${KERNEL}"; do
+    [[ -d "${tree}" ]] || continue
+    version="${tree%/*}"
+    version="${version##*/}"
+  done
+  echo "${version}"
+}
+
+# fake_modinfo -F version nvidia: the version of the module modprobe loads.
+fake_modinfo() {
+  local version
+  version="$(built_module)"
+  if [[ "$*" != "-F version nvidia" || -z "${version}" ]]; then
+    echo "modinfo: ERROR: Module ${*: -1} not found." >&2
+    return 1
+  fi
+  echo "${version}"
+}
+
+# fake_modprobe NAME: load a module and the modules it needs, as modprobe does:
+# the driver's from what DKMS built for the running kernel, which must match a
+# loaded nvidia, and any other, such as GDRCopy's gdrdrv, on top of nvidia.
+# Loading a loaded module does nothing. nvidia refuses to load without a GPU,
+# and with FAKE_MODPROBE_REJECT=1, as Secure Boot rejects an unsigned module.
+fake_modprobe() {
+  local name=$1 version needs=nvidia dev gpu=""
+  [[ -d "${ROOT}/sys/module/${name}" ]] && return 0
+  version="$(built_module)"
+  if [[ -z "${version}" ]]; then
+    echo "modprobe: FATAL: Module ${name} not found in directory /lib/modules/${KERNEL}" >&2
+    return 1
+  fi
+  if [[ "${name}" == nvidia ]]; then
+    if [[ "${FAKE_MODPROBE_REJECT:-}" == 1 ]]; then
+      echo "modprobe: ERROR: could not insert 'nvidia': Key was rejected by service" >&2
+      return 1
+    fi
+    for dev in "${ROOT}"/sys/bus/pci/devices/*; do
+      [[ "$(cat "${dev}/vendor" 2> /dev/null)" == 0x10de ]] || continue
+      case "$(cat "${dev}/class" 2> /dev/null)" in 0x0300* | 0x0302*) gpu=1 ;; esac
+    done
+    if [[ -z "${gpu}" ]]; then
+      echo "modprobe: ERROR: could not insert 'nvidia': No such device" >&2
+      return 1
+    fi
+    mkdir -p "${ROOT}/sys/module/nvidia/holders" "${ROOT}/proc/driver/nvidia"
+    echo "${version}" > "${ROOT}/sys/module/nvidia/version"
+    echo "NVRM version: NVIDIA UNIX Open Kernel Module  ${version}" > "${ROOT}/proc/driver/nvidia/version"
+    return 0
+  fi
+  [[ "${name}" == nvidia_drm ]] && needs=nvidia_modeset
+  fake_modprobe "${needs}"
+  if [[ "${name}" == nvidia_* && "$(cat "${ROOT}/sys/module/nvidia/version")" != "${version}" ]]; then
+    echo "modprobe: ERROR: could not insert '${name}': Invalid argument" >&2
+    return 1
+  fi
+  mkdir -p "${ROOT}/sys/module/${name}/holders"
+  [[ "${name}" == nvidia_* ]] && echo "${version}" > "${ROOT}/sys/module/${name}/version"
+  touch "${ROOT}/sys/module/${needs}/holders/${name}"
+}
+
+# fake_rmmod NAME: unload a module, which the kernel refuses while another
+# module needs it, or, for nvidia, while a process holds a GPU open.
+fake_rmmod() {
+  local name=$1 holders="" holder fd
+  if [[ ! -d "${ROOT}/sys/module/${name}" ]]; then
+    echo "rmmod: ERROR: Module ${name} is not currently loaded" >&2
+    return 1
+  fi
+  for holder in "${ROOT}/sys/module/${name}/holders"/*; do
+    [[ -e "${holder}" ]] && holders+=" ${holder##*/}"
+  done
+  if [[ -n "${holders}" ]]; then
+    echo "rmmod: ERROR: Module ${name} is in use by:${holders}" >&2
+    return 1
+  fi
+  if [[ "${name}" == nvidia ]]; then
+    for fd in "${ROOT}"/proc/[0-9]*/fd/*; do
+      if [[ "$(readlink "${fd}" 2> /dev/null)" == /dev/nvidia* ]]; then
+        echo "rmmod: ERROR: Module nvidia is in use" >&2
+        return 1
+      fi
+    done
+    rm -rf "${ROOT}/proc/driver/nvidia"
+  fi
+  rm -rf "${ROOT}/sys/module/${name}"
+  rm -f "${ROOT}"/sys/module/*/holders/"${name}"
 }
 
 # new_boot: a boot ID, which the kernel changes at every boot.
@@ -452,18 +562,12 @@ new_boot() {
 }
 
 reboot() {
-  local tree version=""
-  rm -rf "${ROOT}/sys/module/nvidia" "${ROOT}/proc/driver/nvidia"
+  rm -rf "${ROOT}/sys/module" "${ROOT}/proc/driver/nvidia" "${ROOT}"/proc/[0-9]*
   new_boot
-  for tree in /var/lib/dkms/nvidia/*/"${KERNEL}"; do
-    [[ -d "${tree}" ]] || continue
-    version="${tree%/*}"
-    version="${version##*/}"
-  done
-  [[ -n "${version}" ]] || return 0
-  mkdir -p "${ROOT}/sys/module/nvidia" "${ROOT}/proc/driver/nvidia"
-  echo "${version}" > "${ROOT}/sys/module/nvidia/version"
-  echo "NVRM version: NVIDIA UNIX Open Kernel Module  ${version}" > "${ROOT}/proc/driver/nvidia/version"
+  # A module that fails to load, as on a node without a GPU, leaves the boot
+  # without it.
+  [[ -n "$(built_module)" ]] || return 0
+  fake_modprobe nvidia 2> /dev/null || true
 }
 
 kill_step() {
@@ -481,5 +585,8 @@ case "${1:-}" in
   reboot) reboot ;;
   kill) kill_step ;;
   index) write_index ;;
-  *) echo "usage: $0 setup|reboot|kill|index" >&2; exit 2 ;;
+  modinfo) shift; fake_modinfo "$@" ;;
+  modprobe) fake_modprobe "$2" ;;
+  rmmod) fake_rmmod "$2" ;;
+  *) echo "usage: $0 setup|reboot|kill|index|modinfo|modprobe|rmmod" >&2; exit 2 ;;
 esac

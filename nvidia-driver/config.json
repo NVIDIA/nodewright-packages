@@ -38,6 +38,22 @@
                 "upgrade_step": false
             }
         ],
+        "post-interrupt": [
+            {
+                "name": "post-interrupt",
+                "path": "nvidia-driver",
+                "arguments": [
+                    "post-interrupt"
+                ],
+                "returncodes": [
+                    0
+                ],
+                "on_host": true,
+                "env": {},
+                "idempotence": true,
+                "upgrade_step": false
+            }
+        ],
         "post-interrupt-check": [
             {
                 "name": "post-interrupt-check",

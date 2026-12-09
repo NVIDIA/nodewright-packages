@@ -61,6 +61,10 @@ type State struct {
 	// one config has installed since. A module stays loaded after its packages
 	// go, until the next reboot.
 	Modules []Version `json:"modules,omitempty"`
+	// Reload lists the driver's modules, other than nvidia, that a module swap
+	// during that boot unloaded and has not loaded again, because the kernel
+	// refused to unload nvidia or the swap was killed. The next swap loads them.
+	Reload []string `json:"reload,omitempty"`
 }
 
 // atBoot returns the state as of boot, the ID of the boot the host is in,
@@ -73,7 +77,7 @@ func (s State) atBoot(boot, loaded string) State {
 	// this package's if the package had installed it, or begun to, before.
 	ours := loaded != "" && s.Status != StatusUninstalled &&
 		(Version(loaded) == s.Version || slices.Contains(s.Modules, Version(loaded)))
-	s.Boot, s.Modules = boot, nil
+	s.Boot, s.Modules, s.Reload = boot, nil, nil
 	if ours {
 		s.Modules = []Version{Version(loaded)}
 	}

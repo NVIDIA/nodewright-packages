@@ -23,8 +23,10 @@ fake_host.sh replaces the container's apt sources with a local repository of
 fake driver packages shaped like NVIDIA's CUDA repository, and fakes the PCI
 devices and loaded module under FAKE_ROOT, which the step reads through its
 -fs-root flag. The newest fake driver is always available, so a test that asks
-for an older one passes only if the package pins it. `fake_host.sh reboot`
-loads whichever module DKMS built, as a reboot would.
+for an older one passes only if the package pins it. Its modprobe loads the
+module DKMS built for the running kernel, its rmmod refuses a module a fake
+process (_hold_gpu) or another module holds, and `fake_host.sh reboot` ends the
+processes and loads the built module, as a reboot would.
 
 The step is the Go binary the package image carries (conftest.py), run as the
 agent runs it: `nvidia-driver <step>` on the host, with SKYHOOK_DIR set. The
@@ -133,6 +135,31 @@ def _reboot(runner):
     assert code == 0, output
 
 
+def _hold_gpu(runner, pid=4242, comm="python3"):
+    """A process with a GPU open, as a CUDA program or a pod's container has."""
+    fds = f"{FS_ROOT}/proc/{pid}/fd"
+    code, output = _sh(runner, f"mkdir -p {fds} && echo {comm} > {FS_ROOT}/proc/{pid}/comm && ln -s /dev/nvidia0 {fds}/3")
+    assert code == 0, output
+
+
+def _release_gpu(runner, pid=4242):
+    """End a process _hold_gpu started."""
+    code, output = _sh(runner, f"rm -rf {FS_ROOT}/proc/{pid}")
+    assert code == 0, output
+
+
+def _kmod(runner, command):
+    """Run modprobe or rmmod, the fakes fake_host.sh installs, as an administrator or a CUDA program would."""
+    code, output = _sh(runner, command)
+    assert code == 0, output
+
+
+def _loaded(runner, module="nvidia"):
+    """The version of a loaded driver module, or "" when it is not loaded."""
+    code, output = _sh(runner, f"cat {FS_ROOT}/sys/module/{module}/version")
+    return output.strip() if code == 0 else ""
+
+
 def _installed(runner):
     """Installed packages, name to version."""
     code, output = _sh(runner, "dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\\n'")
@@ -227,21 +254,129 @@ def test_config_is_idempotent(base_image, driver_binary):
         assert _installed(host) == before
 
 
+def test_config_loads_the_module_of_a_first_install(base_image, driver_binary):
+    """The driver runs once config returns, with no reboot."""
+    with _host(base_image, driver_binary) as host:
+        _configure(host, OLD)
+        output = _ok(host, "config")
+        assert f"loaded the nvidia {OLD} module" in output, output
+        assert "2 GPUs" in _ok(host, "post-interrupt-check")
+
+
 @pytest.mark.parametrize("start, end", [(OLD, NEW), (NEW, OLD)], ids=["upgrade", "downgrade"])
-def test_version_change_takes_effect_after_reboot(base_image, driver_binary, start, end):
-    """Editing driver-version moves the driver either way; post-interrupt-check passes only after the reboot."""
+def test_version_change_takes_effect_without_a_reboot(base_image, driver_binary, start, end):
+    """Editing driver-version moves the driver either way, and config replaces the loaded module when nothing holds it.
+
+    The driver's other loaded modules, such as the nvidia_uvm a CUDA program loads, load again at the new version.
+    """
     with _host(base_image, driver_binary) as host:
         _install(host, start)
-        _reboot(host)
-        _ok(host, "post-interrupt-check")
-
-        _install(host, end)
+        _kmod(host, "modprobe nvidia_uvm")
+        _configure(host, end)
+        output = _ok(host, "config")
+        assert f"replaced the loaded nvidia {start} module with {end}" in output, output
         _assert_driver(host, end, UNVERSIONED)
         _ok(host, "config-check")
-        _fails(host, "post-interrupt-check", f"loaded NVIDIA module is {start}")
-
-        _reboot(host)
         _ok(host, "post-interrupt-check")
+        assert _loaded(host, "nvidia_uvm") == end
+
+
+def test_a_version_change_leaves_a_module_a_process_holds(base_image, driver_binary):
+    """config installs the new version but only warns about the old module a process holds; post-interrupt replaces it once the process ends."""
+    with _host(base_image, driver_binary) as host:
+        _install(host, OLD)
+        _hold_gpu(host)
+        _configure(host, NEW)
+        output = _ok(host, "config")
+        assert "warning:" in output and "python3 (pid 4242)" in output, output
+        _assert_driver(host, NEW, UNVERSIONED)
+        _ok(host, "config-check")
+        _fails(host, "post-interrupt-check", f"loaded NVIDIA module is {OLD}")
+
+        _fails(host, "post-interrupt", "python3 (pid 4242)")
+        assert _loaded(host) == OLD
+        _release_gpu(host)
+        _ok(host, "post-interrupt")
+        _ok(host, "post-interrupt-check")
+
+
+def test_a_version_change_leaves_a_module_another_module_needs(base_image, driver_binary):
+    """A module that is not the driver's, such as GDRCopy's gdrdrv, holds the driver as a process does."""
+    with _host(base_image, driver_binary) as host:
+        _install(host, OLD)
+        _kmod(host, "modprobe gdrdrv")
+        _configure(host, NEW)
+        output = _ok(host, "config")
+        assert "warning:" in output and "the gdrdrv module" in output, output
+        _fails(host, "post-interrupt", "the gdrdrv module")
+        assert _loaded(host) == OLD
+        _kmod(host, "rmmod gdrdrv")
+        _ok(host, "post-interrupt")
+        assert _loaded(host) == NEW
+
+
+def test_a_version_change_loads_again_what_an_interrupted_swap_unloaded(base_image, driver_binary):
+    """A swap killed after it unloaded nvidia_uvm recorded it; a version change made before the next swap still loads it."""
+    with _host(base_image, driver_binary) as host:
+        _install(host, OLD)
+        _kmod(host, "modprobe nvidia_uvm")
+        _kmod(host, "rmmod nvidia_uvm")
+        code, output = _sh(host, f"sed -i '1s/^{{/{{\"reload\":[\"nvidia_uvm\"],/' {STATE} && cat {STATE}")
+        assert code == 0 and '"reload"' in output, output
+        _install(host, NEW)
+        assert _loaded(host, "nvidia_uvm") == NEW
+
+
+def test_a_reboot_loads_the_module_a_process_held(base_image, driver_binary):
+    """After a reboot interrupt the new module is loaded already, and post-interrupt has nothing to do."""
+    with _host(base_image, driver_binary) as host:
+        _install(host, OLD)
+        _hold_gpu(host)
+        _install(host, NEW)
+        _reboot(host)
+        _ok(host, "post-interrupt")
+        _ok(host, "post-interrupt-check")
+
+
+def test_a_module_the_kernel_rejects_fails_config_with_the_driver_installed(base_image, driver_binary):
+    """A module the kernel will not load, as Secure Boot rejects an unsigned one, fails config, but the install is complete."""
+    with _host(base_image, driver_binary) as host:
+        _configure(host, OLD)
+        _fails(host, "config", "Key was rejected by service", FAKE_MODPROBE_REJECT="1")
+        _ok(host, "config-check")
+        assert _loaded(host) == ""
+        output = _ok(host, "config")
+        assert "already installed" in output and f"loaded the nvidia {OLD} module" in output, output
+
+
+def test_config_loads_no_module_without_a_gpu(base_image, driver_binary):
+    """The nvidia module refuses to load without a GPU; config installs the driver and only notes it, and post-interrupt fails."""
+    with _host(base_image, driver_binary, gpus=0) as host:
+        _configure(host, OLD)
+        output = _ok(host, "config")
+        assert "note: found no NVIDIA GPU" in output, output
+        _ok(host, "config-check")
+        assert _loaded(host) == ""
+        _fails(host, "post-interrupt", "found no NVIDIA GPU")
+
+
+def test_a_module_loaded_over_the_install_is_left_alone(base_image, driver_binary):
+    """A module of another version loaded after config, as another driver's would be, is not this package's to unload."""
+    with _host(base_image, driver_binary) as host:
+        _install(host, OLD)
+        _sh(host, f"echo 580.105.08 > {FS_ROOT}/sys/module/nvidia/version")
+        _fails(host, "config", "NVIDIA driver is already loaded (580.105.08)")
+        _fails(host, "post-interrupt", "NVIDIA driver is already loaded (580.105.08)")
+        assert _loaded(host) == "580.105.08"
+
+
+def test_post_interrupt_fails_for_a_version_config_has_not_installed(base_image, driver_binary):
+    """post-interrupt never unloads the driver for a version that is not installed."""
+    with _host(base_image, driver_binary) as host:
+        _install(host, OLD)
+        _configure(host, NEW)
+        _fails(host, "post-interrupt", f"NVIDIA driver {NEW} is not installed")
+        assert _loaded(host) == OLD
 
 
 def test_a_downgrade_within_a_branch_moves_every_driver_package(base_image, driver_binary):
@@ -468,9 +603,13 @@ def test_config_needs_only_the_headers_of_the_kernel_the_reboot_boots(base_image
         code, output = _sh(host, f"mkdir -p /boot && touch /boot/vmlinuz-{PENDING_KERNEL} && "
                            "rm /fake-repo/linux-headers-$(uname -r)_1.0_all.deb && /skyhook-package/test/fake_host.sh index", ENV)
         assert code == 0, output
-        _install(host, OLD)
+        _configure(host, OLD)
+        output = _ok(host, "config")
+        assert "not built for the running kernel" in output, output
         assert _sh(host, f"test -d /var/lib/dkms/nvidia/{OLD}/{PENDING_KERNEL}")[0] == 0, "DKMS did not build for the pending kernel"
         _ok(host, "config-check")
+        assert _loaded(host) == ""
+        _fails(host, "post-interrupt", "not built for the running kernel")
 
 
 @pytest.mark.parametrize("headers", [False, True], ids=["image-only", "headers-failed"])
@@ -626,7 +765,7 @@ def test_config_refuses_a_module_loaded_after_its_uninstall(base_image, driver_b
         _reboot(host)
         _configure(host, None, None)
         _ok(host, "uninstall")
-        _sh(host, f"echo 580.105.08 > {FS_ROOT}/sys/module/nvidia/version")
+        _sh(host, f"mkdir -p {FS_ROOT}/sys/module/nvidia && echo 580.105.08 > {FS_ROOT}/sys/module/nvidia/version")
         _configure(host, OLD)
         _fails(host, "config", "NVIDIA driver is already loaded (580.105.08)")
         assert _driver_packages(host) == {}
@@ -646,15 +785,20 @@ def test_config_refuses_a_driver_installed_after_its_uninstall(base_image, drive
 
 
 def test_a_module_this_package_loaded_stays_its_own_through_version_changes(base_image, driver_binary):
-    """Every version config installs during a boot is this package's, not only the last, so the boot's module is too."""
+    """Every version config installs during a boot is this package's, not only the last, so the boot's module is too.
+
+    A process holds the GPUs, so the boot's module stays loaded through each change.
+    """
     with _host(base_image, driver_binary) as host:
         _install(host, OLD)
         _reboot(host)
+        _hold_gpu(host)
         _install(host, R580)
         _configure(host, None, None)
         _ok(host, "uninstall")
         _install(host, NEW)
         _assert_driver(host, NEW, UNVERSIONED)
+        assert _loaded(host) == OLD
 
 
 def test_config_check_fails_before_config(base_image, driver_binary):
@@ -699,10 +843,11 @@ def test_post_interrupt_check_passes_after_reboot(base_image, driver_binary):
         assert "2 GPUs" in output, output
 
 
-def test_post_interrupt_check_fails_before_reboot(base_image, driver_binary):
+def test_post_interrupt_check_fails_while_no_module_is_loaded(base_image, driver_binary):
     """Until the module loads, the driver is installed but not running."""
     with _host(base_image, driver_binary) as host:
         _install(host, OLD)
+        _kmod(host, "rmmod nvidia")
         _fails(host, "post-interrupt-check", "NVIDIA module is not loaded")
 
 
@@ -725,13 +870,29 @@ def test_uninstall_removes_what_config_installed(base_image, driver_binary):
     with _host(base_image, driver_binary) as host:
         _install(host, OLD)
         _fails(host, "uninstall-check", "still installed")
+        _kmod(host, "modprobe nvidia_uvm")
         _configure(host, None, None)
-        _ok(host, "uninstall")
+        output = _ok(host, "uninstall")
+        assert f"unloaded the nvidia {OLD} module" in output, output
+        assert _loaded(host) == "" and _loaded(host, "nvidia_uvm") == ""
         assert _driver_packages(host) == {}
         _, prefs = _sh(host, "ls /etc/apt/preferences.d")
         assert "nvidia-driver-pin" not in prefs, prefs
         # dkms and the headers are general-purpose, and not the driver's.
         assert "dkms" in _installed(host)
+        _ok(host, "uninstall-check")
+
+
+def test_uninstall_leaves_a_module_a_process_holds(base_image, driver_binary):
+    """uninstall removes the driver, and only warns about the module a process holds, which goes at the next reboot."""
+    with _host(base_image, driver_binary) as host:
+        _install(host, OLD)
+        _hold_gpu(host)
+        _configure(host, None, None)
+        output = _ok(host, "uninstall")
+        assert "warning:" in output and "python3 (pid 4242)" in output, output
+        assert _driver_packages(host) == {}
+        assert _loaded(host) == OLD
         _ok(host, "uninstall-check")
 
 

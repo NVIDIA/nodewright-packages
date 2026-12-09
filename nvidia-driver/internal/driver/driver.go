@@ -64,15 +64,25 @@ type Driver struct {
 	FSRoot string
 }
 
-// Config installs the version the driver-version configMap key names. It is
-// the package's only install step: the config stage runs on a first install,
-// on every package upgrade, and on every edit of the key, so it is how the
-// driver is installed, upgraded and downgraded.
-func (d *Driver) Config(ctx context.Context) (err error) {
+// Config installs the version the driver-version configMap key names, then
+// loads its module. It is the package's only install step: the config stage
+// runs on a first install, on every package upgrade, and on every edit of the
+// key, so it is how the driver is installed, upgraded and downgraded.
+func (d *Driver) Config(ctx context.Context) error {
 	version, err := d.version()
 	if err != nil {
 		return err
 	}
+	if err := d.install(ctx, version); err != nil {
+		return err
+	}
+	// The install is recorded before the module loads, so a module that fails
+	// to load leaves the driver recorded as installed.
+	return d.configModule(ctx, version)
+}
+
+// install installs version v, unless it is installed and built already.
+func (d *Driver) install(ctx context.Context, version Version) (err error) {
 	platform, err := d.platform(ctx)
 	if err != nil {
 		return err
@@ -116,8 +126,7 @@ func (d *Driver) Config(ctx context.Context) (err error) {
 			strings.Join(foreign, " "))
 	}
 	if loaded, _ := loadedVersion(d.FSRoot); foreignModule(loaded, state.Modules) {
-		return fmt.Errorf("an NVIDIA driver is already loaded (%s) and no package provides it, "+
-			"as with the GPU Operator's driver container; remove that driver first", loaded)
+		return foreignModuleError(loaded)
 	}
 
 	sources, err := readAptSources(d.AptDir)
@@ -151,6 +160,7 @@ func (d *Driver) Config(ctx context.Context) (err error) {
 		Owned:   owned,
 		Boot:    state.Boot,
 		Modules: union(state.Modules, []Version{version}),
+		Reload:  state.Reload,
 	}}
 	defer func() {
 		if !run.started {
@@ -255,7 +265,7 @@ func (d *Driver) Config(ctx context.Context) (err error) {
 	if err := d.checkDriver(ctx, version); err != nil {
 		return fmt.Errorf("NVIDIA driver %s did not install cleanly: %w", version, err)
 	}
-	d.say("installed %s; the module loads at the next reboot", version)
+	d.say("installed %s", version)
 	if pkgs, err = d.packages(ctx); err != nil {
 		return err
 	}
@@ -400,26 +410,51 @@ func (d *Driver) ConfigCheck(ctx context.Context) error {
 	return nil
 }
 
-// PostInterruptCheck checks, after the reboot, that the host runs the
+// PostInterrupt loads the configured version's module once the interrupt has
+// drained the node, as config does, for the module config could not load.
+// Unlike config, it fails while anything still holds the GPUs, so the package
+// does not finish on the old module. After a reboot the module is loaded
+// already, and it does nothing.
+func (d *Driver) PostInterrupt(ctx context.Context) error {
+	version, err := d.version()
+	if err != nil {
+		return err
+	}
+	state, err := d.state()
+	if err != nil {
+		return err
+	}
+	if state.Status != StatusInstalled || state.Version != version {
+		return fmt.Errorf("NVIDIA driver %s is not installed; this package last recorded %s", version, describe(state))
+	}
+	if err := d.loadModule(ctx, version); err != nil {
+		return err
+	}
+	d.say("the nvidia %s module is loaded", version)
+	return nil
+}
+
+// PostInterruptCheck checks, after post-interrupt, that the host runs the
 // configured version on every GPU.
 func (d *Driver) PostInterruptCheck(ctx context.Context) error {
 	version, err := d.version()
 	if err != nil {
 		return err
 	}
-	running, err := loadedVersion(d.FSRoot)
-	if err != nil {
-		return err
-	}
-	if running != string(version) {
-		return fmt.Errorf("the loaded NVIDIA module is %s, expected %s; the node has not rebooted into the new driver", running, version)
-	}
 	expected, err := countGPUs(d.FSRoot)
 	if err != nil {
 		return err
 	}
 	if expected == 0 {
-		return errors.New("found no NVIDIA GPU on the PCI bus")
+		return errNoGPU
+	}
+	running, err := loadedVersion(d.FSRoot)
+	if err != nil {
+		return err
+	}
+	if running != string(version) {
+		return fmt.Errorf("the loaded NVIDIA module is %s, expected %s; post-interrupt replaces it once nothing holds the GPUs, "+
+			"and so does a reboot", running, version)
 	}
 	output, err := d.Runner.Output(ctx, "nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader")
 	if err != nil {
@@ -470,10 +505,11 @@ func (d *Driver) Uninstall(ctx context.Context) error {
 	if err := saveState(d.StateDir, done); err != nil {
 		return err
 	}
-	d.say("removed the NVIDIA driver; the module stays loaded until the next reboot")
+	d.say("removed the NVIDIA driver")
 	if len(keep) > 0 {
 		d.say("kept %s, which a package this package did not install needs", strings.Join(keep, " "))
 	}
+	d.uninstallModule(ctx, state.Modules)
 	return nil
 }
 

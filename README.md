@@ -148,7 +148,8 @@ repository, without the GPU Operator's driver container.
 - Pins the exact driver version, so upgrades and downgrades are a version change
 - Builds the kernel module on the node with DKMS, so it needs no prebuilt module for the running kernel
 - Leaves a driver it did not install alone, and removes only what it installed
-- Verifies after the reboot that every GPU runs the requested driver
+- Loads the new kernel module without a reboot when nothing holds the GPUs
+- Verifies after an interrupt that every GPU runs the requested driver
 - Runs every step as one Go program, with no shell scripts
 
 See the [package guide](nvidia-driver/README.md) for supported versions and settings.

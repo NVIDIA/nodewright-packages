@@ -109,6 +109,17 @@ func TestStateAtBoot(t *testing.T) {
 	}
 }
 
+func TestStateAtBootForgetsTheModulesToLoadAgain(t *testing.T) {
+	s := State{Status: StatusInstalled, Version: "595.58.03", Boot: "b0", Modules: []Version{"595.58.03"}, Reload: []string{"nvidia_uvm"}}
+
+	if got := s.atBoot("b0", "595.58.03").Reload; len(got) != 1 {
+		t.Errorf("the same boot lost the modules to load again: %q", got)
+	}
+	if got := s.atBoot("b1", "595.58.03").Reload; len(got) != 0 {
+		t.Errorf("a new boot keeps %q to load again; the boot loaded what it needs", got)
+	}
+}
+
 func TestLoadStateWithoutAFile(t *testing.T) {
 	got, err := loadState(t.TempDir())
 	if err != nil {

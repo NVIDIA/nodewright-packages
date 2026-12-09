@@ -33,7 +33,7 @@ import pytest
 
 
 PACKAGE = Path(__file__).resolve().parents[3] / "nvidia-driver"
-STEPS = ["config", "config-check", "post-interrupt-check", "uninstall", "uninstall-check"]
+STEPS = ["config", "config-check", "post-interrupt", "post-interrupt-check", "uninstall", "uninstall-check"]
 
 
 def _config():

@@ -37,7 +37,7 @@ var gpuClasses = []string{"0x0300", "0x0302"}
 func loadedVersion(fsRoot string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(fsRoot, "/sys/module/nvidia/version"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", errors.New("the NVIDIA module is not loaded; the node has not rebooted since the install, or the module failed to load (see dmesg)")
+		return "", errors.New("the NVIDIA module is not loaded; post-interrupt loads it, as a reboot does, unless it fails to load (see dmesg)")
 	}
 	if err != nil {
 		return "", err
