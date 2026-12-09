@@ -54,6 +54,11 @@ make validate-standalone PACKAGE=<package-name>
 make validate-inherited PACKAGE=<package-name>
 ```
 
+When `config.json` names a step that is not in the package's `skyhook_dir`, the
+Dockerfile builds it, as `nvidia-driver`'s Dockerfile builds its Go program, so
+`validate-standalone` builds the image and validates what it carries instead
+(`make validate-image PACKAGE=<package-name>` does that directly).
+
 **Examples:**
 ```bash
 # Validate a standalone package

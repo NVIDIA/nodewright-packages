@@ -191,7 +191,7 @@ Run these from the repository root, scoped to what you changed:
 
 ```bash
 # A package changed. <name> is the package directory, for example nvidia-tuned.
-make validate-standalone PACKAGE=<name>   # standalone package, no FROM on a *-packages image
+make validate-standalone PACKAGE=<name>   # standalone package, no FROM on a *-packages image; builds the image if a step is built
 make validate-inherited PACKAGE=<name>    # inherited package: builds the image, then validates it
 make test-package PACKAGE=<name>          # that package's integration tests
 

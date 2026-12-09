@@ -22,7 +22,7 @@ ADDLICENSE_VERSION := v1.2.0
 ADDLICENSE := go run github.com/google/addlicense@$(ADDLICENSE_VERSION)
 # addlicense v1.2.0 does not expand `**` in path arguments, so we pass an explicit
 # file list from git (tracked files only, with chart/ and vendored trees excluded).
-LICENSE_FILES = $(shell git ls-files '*.py' '*.sh' '*.yaml' '*.yml' 'Dockerfile' '*/Dockerfile' ':!:chart/**' ':!:**/vendor/**' ':!:**/node_modules/**')
+LICENSE_FILES = $(shell git ls-files '*.py' '*.sh' '*.go' '*.yaml' '*.yml' 'Dockerfile' '*/Dockerfile' ':!:chart/**' ':!:**/vendor/**' ':!:**/node_modules/**')
 
 .PHONY: license-fmt
 license-fmt: ## Add Apache license headers to source files (google/addlicense; idempotent).
@@ -126,14 +126,22 @@ validate-standalone: ## Validate a standalone package (not inherited). Usage: ma
 		echo "ERROR: config.json not found for package $(PACKAGE)"; \
 		exit 1; \
 	fi
-	@echo "Validating standalone package: $(PACKAGE)"
-	@CONTAINER_CMD=$$(command -v podman >/dev/null 2>&1 && echo podman || echo docker); \
-	$$CONTAINER_CMD run --rm \
-		--entrypoint python \
-		-v $(PWD):/workspace \
-		-w /workspace \
-		ghcr.io/nvidia/skyhook/agent:latest \
-		/workspace/scripts/validate.py /workspace/$(PACKAGE)/config.json
+	@# A step that is not in the source tree is one the Dockerfile builds, such as
+	@# a compiled program, so only the image can show it is there.
+	@BUILT=$$(python3 -c 'import json, os, sys; d = sys.argv[1]; modes = json.load(open(os.path.join(d, "config.json"))).get("modes", {}); print(" ".join(sorted({s["path"] for steps in modes.values() for s in steps if not os.path.exists(os.path.join(d, "skyhook_dir", s["path"]))})))' "$(PACKAGE)") || exit 1; \
+	if [ -n "$$BUILT" ]; then \
+		echo "$(PACKAGE)/skyhook_dir has no $$BUILT; validating the image its Dockerfile builds"; \
+		$(MAKE) --no-print-directory validate-image PACKAGE=$(PACKAGE); \
+	else \
+		echo "Validating standalone package: $(PACKAGE)"; \
+		CONTAINER_CMD=$$(command -v podman >/dev/null 2>&1 && echo podman || echo docker); \
+		$$CONTAINER_CMD run --rm \
+			--entrypoint python \
+			-v $(PWD):/workspace \
+			-w /workspace \
+			ghcr.io/nvidia/skyhook/agent:latest \
+			/workspace/scripts/validate.py /workspace/$(PACKAGE)/config.json; \
+	fi
 
 .PHONY: validate-inherited
 validate-inherited: ## Validate an inherited package (inherits from skyhook-packages). Usage: make validate-inherited PACKAGE=<package-name>
@@ -147,6 +155,18 @@ validate-inherited: ## Validate an inherited package (inherits from skyhook-pack
 	fi
 	@if ! grep -Eq "^FROM.*(skyhook|nodewright)-packages" "$(PACKAGE)/Dockerfile"; then \
 		echo "ERROR: Package $(PACKAGE) does not inherit from skyhook-packages or nodewright-packages. Use 'make validate-standalone' instead."; \
+		exit 1; \
+	fi
+	@$(MAKE) --no-print-directory validate-image PACKAGE=$(PACKAGE)
+
+.PHONY: validate-image
+validate-image: ## Build a package's image and validate the /skyhook-package it carries. Usage: make validate-image PACKAGE=<package-name>
+	@if [ -z "$(PACKAGE)" ]; then \
+		echo "ERROR: PACKAGE variable is required. Usage: make validate-image PACKAGE=<package-name>"; \
+		exit 1; \
+	fi
+	@if [ ! -f "$(PACKAGE)/Dockerfile" ]; then \
+		echo "ERROR: Dockerfile not found for package $(PACKAGE)"; \
 		exit 1; \
 	fi
 	@echo "Building container for validation: $(PACKAGE)"

@@ -73,6 +73,7 @@ jobs:
             const PACKAGES = [
               'nvidia-tuning-gke',
               'kata-containers',
+              'nvidia-driver',
               'nvidia-tuned',
               'nvidia-setup',
               'copy-fail',
