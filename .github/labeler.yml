@@ -42,6 +42,11 @@ package/kdump:
       - any-glob-to-any-file:
           - 'kdump/**'
 
+package/nvidia-driver:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'nvidia-driver/**'
+
 package/nvidia-setup:
   - changed-files:
       - any-glob-to-any-file:

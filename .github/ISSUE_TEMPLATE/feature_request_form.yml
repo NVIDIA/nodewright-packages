@@ -47,6 +47,7 @@ body:
         - tuning
         - tuned
         - kdump
+        - nvidia-driver
         - nvidia-setup
         - nvidia-tuned
         - nvidia-tuning-gke

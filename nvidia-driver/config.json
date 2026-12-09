@@ -1,0 +1,106 @@
+{
+    "schema_version": "v1",
+    "package_name": "nvidia-driver",
+    "package_version": "0.1.0",
+    "expected_config_files": [
+        "driver-version"
+    ],
+    "modes": {
+        "config": [
+            {
+                "name": "config",
+                "path": "nvidia-driver",
+                "arguments": [
+                    "config"
+                ],
+                "returncodes": [
+                    0
+                ],
+                "on_host": true,
+                "env": {},
+                "idempotence": true,
+                "upgrade_step": false
+            }
+        ],
+        "config-check": [
+            {
+                "name": "config-check",
+                "path": "nvidia-driver",
+                "arguments": [
+                    "config-check"
+                ],
+                "returncodes": [
+                    0
+                ],
+                "on_host": true,
+                "env": {},
+                "idempotence": true,
+                "upgrade_step": false
+            }
+        ],
+        "post-interrupt": [
+            {
+                "name": "post-interrupt",
+                "path": "nvidia-driver",
+                "arguments": [
+                    "post-interrupt"
+                ],
+                "returncodes": [
+                    0
+                ],
+                "on_host": true,
+                "env": {},
+                "idempotence": true,
+                "upgrade_step": false
+            }
+        ],
+        "post-interrupt-check": [
+            {
+                "name": "post-interrupt-check",
+                "path": "nvidia-driver",
+                "arguments": [
+                    "post-interrupt-check"
+                ],
+                "returncodes": [
+                    0
+                ],
+                "on_host": true,
+                "env": {},
+                "idempotence": true,
+                "upgrade_step": false
+            }
+        ],
+        "uninstall": [
+            {
+                "name": "uninstall",
+                "path": "nvidia-driver",
+                "arguments": [
+                    "uninstall"
+                ],
+                "returncodes": [
+                    0
+                ],
+                "on_host": true,
+                "env": {},
+                "idempotence": true,
+                "upgrade_step": false
+            }
+        ],
+        "uninstall-check": [
+            {
+                "name": "uninstall-check",
+                "path": "nvidia-driver",
+                "arguments": [
+                    "uninstall-check"
+                ],
+                "returncodes": [
+                    0
+                ],
+                "on_host": true,
+                "env": {},
+                "idempotence": true,
+                "upgrade_step": false
+            }
+        ]
+    }
+}

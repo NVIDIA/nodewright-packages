@@ -139,6 +139,21 @@ release. GPU Operator and GPU provisioning components are not dependencies.
 
 See the [package guide](kata-containers/README.md) for requirements and deployment.
 
+### 10. NVIDIA Driver Package (`nvidia-driver/`)
+
+Installs the NVIDIA open GPU driver at the version you name, from NVIDIA's CUDA apt
+repository, without the GPU Operator's driver container.
+
+**Capabilities:**
+- Pins the exact driver version, so upgrades and downgrades are a version change
+- Builds the kernel module on the node with DKMS, so it needs no prebuilt module for the running kernel
+- Leaves a driver it did not install alone, and removes only what it installed
+- Loads the new kernel module without a reboot when nothing holds the GPUs
+- Verifies after an interrupt that every GPU runs the requested driver
+- Runs every step as one Go program, with no shell scripts
+
+See the [package guide](nvidia-driver/README.md) for supported versions and settings.
+
 ## Package Structure
 
 Each package follows the standard NodeWright package structure:
@@ -298,6 +313,7 @@ This validation step is crucial as the agent uses JSON schema validation to ensu
 - [NVIDIA Setup Package](./nvidia-setup/README.md) - Node setup (kernel, EFA, chrony, local disks, container toolkit hardening) per service/accelerator
 - [Copy-Fail Package](./copy-fail/README.md) - CVE-2026-31431 modprobe-blacklist mitigation
 - [Bind Mount Package](./bind-mount/README.md) - Persistent, fail-closed bind mounts for existing host storage
+- [NVIDIA Driver Package](./nvidia-driver/README.md) - A pinned NVIDIA open GPU driver from NVIDIA's CUDA repository
 - [NVIDIA NodeWright Documentation](https://github.com/NVIDIA/skyhook) - Main NodeWright operator documentation
 
 ## Contributing
