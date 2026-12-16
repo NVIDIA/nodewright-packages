@@ -71,6 +71,12 @@ BOOTLOADER_SYSCONFIG="${BOOTLOADER_SYSCONFIG:-/etc/sysconfig/bootloader}"
 # No marker line inside: sdbootutil versions before comment support pass every line of a
 # drop-in to the kernel, so the filename alone identifies the file as this package's.
 KERNEL_CMDLINE_DROPIN="${KERNEL_CMDLINE_DROPIN:-/etc/kernel/cmdline.d/99-nvidia-tuned.conf}"
+# Where a drop-in being removed waits for the refresh, outside cmdline.d so sdbootutil
+# ignores it. Its presence means a removal did not finish, so a retry refreshes again.
+KERNEL_CMDLINE_REMOVING="$(dirname "$(dirname "${KERNEL_CMDLINE_DROPIN}")")/$(basename "${KERNEL_CMDLINE_DROPIN}").removing"
+# The base files sdbootutil reads before falling back to /proc/cmdline.
+KERNEL_CMDLINE="${KERNEL_CMDLINE:-/etc/kernel/cmdline}"
+KERNEL_CMDLINE_USR="${KERNEL_CMDLINE_USR:-/usr/lib/kernel/cmdline}"
 
 # Identifies a drop-in this package owns. The eks and aks services write their own
 # grub.d file from inside the tuned profile; scoping removal to our marker keeps this
@@ -235,22 +241,38 @@ sdbootutil_reads_dropins() {
     grep -qF 'kernel/cmdline.d' "${path}"
 }
 
-# Writes (or, with no content, removes) the cmdline.d drop-in and refreshes the boot
-# entries, putting the previous drop-in back if the refresh fails.
+# Removes the cmdline.d drop-in and refreshes the boot entries. The drop-in waits at
+# KERNEL_CMDLINE_REMOVING until the refresh succeeds, so an interrupted removal is
+# finished by the next run, and a failed refresh puts it back.
+remove_kernel_cmdline_dropin() {
+    if [[ -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
+        mv -f "${KERNEL_CMDLINE_DROPIN}" "${KERNEL_CMDLINE_REMOVING}"
+    fi
+    [[ -f "${KERNEL_CMDLINE_REMOVING}" ]] || return 1
+
+    if ! refresh_bootloader; then
+        mv -f "${KERNEL_CMDLINE_REMOVING}" "${KERNEL_CMDLINE_DROPIN}"
+        echo "ERROR: could not refresh the boot entries; restored ${KERNEL_CMDLINE_DROPIN}"
+        exit 1
+    fi
+    rm -f "${KERNEL_CMDLINE_REMOVING}"
+}
+
+# Writes the cmdline.d drop-in and refreshes the boot entries, putting the previous
+# drop-in back if the refresh fails.
 apply_kernel_cmdline_dropin() {
     local content="$1" backup=""
+
+    # A removal an earlier run did not finish: the new drop-in replaces it.
+    rm -f "${KERNEL_CMDLINE_REMOVING}"
 
     if [[ -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
         backup="$(mktemp)"
         cp "${KERNEL_CMDLINE_DROPIN}" "${backup}"
     fi
 
-    if [[ -n "${content}" ]]; then
-        mkdir -p "$(dirname "${KERNEL_CMDLINE_DROPIN}")"
-        printf '%s\n' "${content}" > "${KERNEL_CMDLINE_DROPIN}"
-    else
-        rm -f "${KERNEL_CMDLINE_DROPIN}"
-    fi
+    mkdir -p "$(dirname "${KERNEL_CMDLINE_DROPIN}")"
+    printf '%s\n' "${content}" > "${KERNEL_CMDLINE_DROPIN}"
 
     if ! refresh_bootloader; then
         if [[ -n "${backup}" ]]; then
@@ -271,8 +293,7 @@ apply_kernel_cmdline_dropin() {
 # matching, so a custom resource switched from rke2 to a no-reboot service does not keep
 # contributing the old cmdline on every future boot with no package owning it.
 remove_dropin() {
-    if [[ "${1:-}" == suse && -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
-        apply_kernel_cmdline_dropin ""
+    if [[ "${1:-}" == suse ]] && remove_kernel_cmdline_dropin; then
         echo "Removed ${KERNEL_CMDLINE_DROPIN}; a reboot is required to drop the profile cmdline"
     fi
 
@@ -435,6 +456,22 @@ ERROR: sdbootutil is missing or does not read /etc/kernel/cmdline.d/, so the pro
   This step never edits /etc/kernel/cmdline. Update sdbootutil to a version that reads
   cmdline.d drop-ins, or set CONFIGURE_BOOTLOADER=false in the package env on the custom
   resource to skip this step and its checks, and set the kernel arguments by another route.
+EOF
+        exit 1
+    fi
+
+    # Without a base file sdbootutil builds the entries on /proc/cmdline, which carries the
+    # profile's arguments after the first reboot, so removing the drop-in could not drop them.
+    if [[ ! -f "${KERNEL_CMDLINE}" && ! -f "${KERNEL_CMDLINE_USR}" ]]; then
+        cat <<EOF
+ERROR: neither ${KERNEL_CMDLINE} nor ${KERNEL_CMDLINE_USR} exists, so sdbootutil builds the
+  boot entries from /proc/cmdline and the profile's arguments could not be removed again.
+
+  Detected: LOADER_TYPE=$(bootloader_loader_type) in ${BOOTLOADER_SYSCONFIG} on $(os_pretty_name)
+
+  This step never edits /etc/kernel/cmdline. Write the node's base command line there
+  first, or set CONFIGURE_BOOTLOADER=false in the package env on the custom resource to
+  skip this step and its checks, and set the kernel arguments by another route.
 EOF
         exit 1
     fi

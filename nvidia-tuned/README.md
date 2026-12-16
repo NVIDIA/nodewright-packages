@@ -407,9 +407,11 @@ integration for these loaders, though it still writes `/etc/tuned/bootcmdline`. 
 entry's options from `/etc/kernel/cmdline` plus the drop-ins in `/etc/kernel/cmdline.d/`.
 The step writes `TUNED_BOOT_CMDLINE` to `/etc/kernel/cmdline.d/99-nvidia-tuned.conf` and
 runs `update-bootloader --refresh`, putting the previous drop-in back if the refresh
-fails. It never edits `/etc/kernel/cmdline`. It requires a non-empty `TUNED_BOOT_CMDLINE`
-and an `sdbootutil` that reads `cmdline.d` drop-ins, and fails without either; on such a
-node update `sdbootutil` or set `CONFIGURE_BOOTLOADER=false`. A profile's initrd overlay
+fails. It never edits `/etc/kernel/cmdline`. It requires a non-empty `TUNED_BOOT_CMDLINE`,
+an `sdbootutil` that reads `cmdline.d` drop-ins, and a base command line in
+`/etc/kernel/cmdline` or `/usr/lib/kernel/cmdline` (without one `sdbootutil` falls back to
+`/proc/cmdline`, which carries the profile's arguments after the first reboot), and fails
+without any of them; on such a node fix that or set `CONFIGURE_BOOTLOADER=false`. A profile's initrd overlay
 (`TUNED_BOOT_INITRD_ADD`) is not applied on these loaders; the step warns when one is set.
 `configure-bootloader-check` fails unless the drop-in holds exactly the profile's cmdline
 and the boot entry of the running kernel, as `sdbootutil show-entry` reports it, carries
@@ -430,7 +432,9 @@ sets a non-empty `tuned_params` or `tuned_initrd`. Both act only when `LOADER_TY
 `grub2-efi`; any other loader does not boot from `grub.cfg`, so there is nothing to clear.
 With `grub2-bls` or `systemd-boot`, uninstall removes `/etc/kernel/cmdline.d/99-nvidia-tuned.conf`
 and runs `update-bootloader --refresh`, and `uninstall-bootloader-check` fails while that
-file exists.
+file exists. The drop-in is moved to `/etc/kernel/99-nvidia-tuned.conf.removing` until the
+refresh succeeds, so a removal that stops halfway is finished by the next run, and the
+check also fails while that file exists.
 
 The step supports **Debian-family distributions and SLES/openSUSE Leap**, and fails on
 anything else rather than passing quietly. Sourcing `/etc/default/grub.d/*.cfg` is a

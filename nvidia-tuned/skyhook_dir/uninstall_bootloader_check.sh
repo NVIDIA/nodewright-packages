@@ -35,6 +35,7 @@ OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
 GRUB_CFG="${GRUB_CFG:-/boot/grub2/grub.cfg}"
 BOOTLOADER_SYSCONFIG="${BOOTLOADER_SYSCONFIG:-/etc/sysconfig/bootloader}"
 KERNEL_CMDLINE_DROPIN="${KERNEL_CMDLINE_DROPIN:-/etc/kernel/cmdline.d/99-nvidia-tuned.conf}"
+KERNEL_CMDLINE_REMOVING="$(dirname "$(dirname "${KERNEL_CMDLINE_DROPIN}")")/$(basename "${KERNEL_CMDLINE_DROPIN}").removing"
 
 DROPIN_MARKER="Managed by the nvidia-tuned Skyhook package (configure_bootloader.sh)"
 
@@ -83,6 +84,12 @@ main() {
     # The filename is this package's, so mere existence is a failed uninstall.
     if [[ -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
         echo "ERROR: ${KERNEL_CMDLINE_DROPIN} still present, so the next boot keeps the profile's cmdline"
+        exit 1
+    fi
+
+    # Left by a removal that stopped before the boot entries were refreshed.
+    if [[ -f "${KERNEL_CMDLINE_REMOVING}" ]]; then
+        echo "ERROR: ${KERNEL_CMDLINE_REMOVING} still present, so the boot entries may keep the profile's cmdline"
         exit 1
     fi
 

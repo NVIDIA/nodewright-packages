@@ -32,8 +32,8 @@ nodes needed `CONFIGURE_BOOTLOADER=false`. The step writes the profile's cmdline
 `/etc/kernel/cmdline` is never edited. Uninstall removes the drop-in and refreshes again.
 
 Upgrade note: the step requires an `sdbootutil` that reads `/etc/kernel/cmdline.d/`
-drop-ins and fails without one; update `sdbootutil` or keep `CONFIGURE_BOOTLOADER=false`
-on such nodes. A profile's initrd overlay is not applied on these loaders. `grub2` and
+drop-ins and a base command line in `/etc/kernel/cmdline` or `/usr/lib/kernel/cmdline`,
+and fails without either; fix that or keep `CONFIGURE_BOOTLOADER=false` on such nodes. A profile's initrd overlay is not applied on these loaders. `grub2` and
 `grub2-efi` nodes are unchanged.
 
 ## 0.11.0

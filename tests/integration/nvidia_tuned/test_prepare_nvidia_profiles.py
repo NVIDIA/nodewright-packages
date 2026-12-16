@@ -2179,6 +2179,64 @@ def test_bootloader_suse_bls_restores_dropin_when_refresh_fails(base_image):
         runner.cleanup()
 
 
+STUB_CMDLINE_REMOVING = "/tmp/99-nvidia-tuned.conf.removing"
+
+
+@pytest.mark.parametrize("step", ["uninstall", "service-change"])
+def test_bootloader_suse_bls_finishes_interrupted_removal(base_image, step):
+    """A removal stopped before the refresh is finished by the next run.
+
+    The state is the one a run interrupted between moving the drop-in aside and
+    refreshing leaves: no drop-in, the entry still carrying the profile cmdline.
+    """
+    _skip_non_suse(base_image)
+    runner = DockerTestRunner(package="nvidia-tuned", base_image=base_image)
+    try:
+        _bls_container(runner)
+        assert_exit_code(_run_with_env(runner, "configure_bootloader.sh", SUSE_ENV), 0)
+        runner.container.exec_run(
+            ["bash", "-c", f"mv {STUB_CMDLINE_DROPIN} {STUB_CMDLINE_REMOVING}"], workdir="/"
+        )
+        assert SAMPLE_CMDLINE in _entry_options(runner)
+
+        check = _run_with_env(runner, "uninstall_bootloader_check.sh", SUSE_ENV)
+        assert check.exit_code != 0, "an unfinished removal must fail the uninstall check"
+        assert_output_contains(check.stdout, "may keep the profile's cmdline")
+
+        if step == "uninstall":
+            result = _run_with_env(runner, "uninstall_bootloader.sh", SUSE_ENV)
+        else:
+            runner.container.exec_run(
+                ["bash", "-c", "echo bcm > /skyhook-package/configmaps/service"], workdir="/"
+            )
+            result = _run_with_env(runner, "configure_bootloader.sh", SUSE_ENV)
+        assert_exit_code(result, 0)
+        assert not runner.file_exists(STUB_CMDLINE_REMOVING)
+        assert not runner.file_exists(STUB_CMDLINE_DROPIN)
+        assert SAMPLE_CMDLINE not in _entry_options(runner)
+        assert_exit_code(_run_with_env(runner, "uninstall_bootloader_check.sh", SUSE_ENV), 0)
+    finally:
+        runner.cleanup()
+
+
+def test_configure_bootloader_suse_bls_requires_base_cmdline(base_image):
+    """Without /etc/kernel/cmdline sdbootutil falls back to /proc/cmdline, so the step refuses."""
+    _skip_non_suse(base_image)
+    runner = DockerTestRunner(package="nvidia-tuned", base_image=base_image)
+    try:
+        _bls_container(runner)
+        runner.container.exec_run(["rm", "-f", STUB_KERNEL_CMDLINE], workdir="/")
+
+        result = _run_with_env(runner, "configure_bootloader.sh", SUSE_ENV)
+        assert result.exit_code != 0, "a node without a base cmdline file must fail the step"
+        assert_output_contains(result.stdout, "from /proc/cmdline")
+        assert_output_contains(result.stdout, "CONFIGURE_BOOTLOADER=false")
+        assert not runner.file_exists(STUB_CMDLINE_DROPIN)
+        assert not runner.file_exists("/tmp/update-bootloader.ran")
+    finally:
+        runner.cleanup()
+
+
 @pytest.mark.parametrize(
     "sdbootutil",
     ["#!/usr/bin/env bash\n# reads /etc/kernel/cmdline only\nexit 0\n", ""],
