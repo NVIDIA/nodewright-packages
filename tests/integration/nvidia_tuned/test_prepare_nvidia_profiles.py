@@ -2219,6 +2219,32 @@ def test_bootloader_suse_bls_finishes_interrupted_removal(base_image, step):
         runner.cleanup()
 
 
+def test_bootloader_suse_bls_keeps_pending_removal_when_configure_refresh_fails(base_image):
+    """A configure whose refresh fails leaves an unfinished removal for uninstall to finish."""
+    _skip_non_suse(base_image)
+    runner = DockerTestRunner(package="nvidia-tuned", base_image=base_image)
+    try:
+        _bls_container(runner)
+        assert_exit_code(_run_with_env(runner, "configure_bootloader.sh", SUSE_ENV), 0)
+        runner.container.exec_run(
+            ["bash", "-c", f"mv {STUB_CMDLINE_DROPIN} {STUB_CMDLINE_REMOVING}"], workdir="/"
+        )
+
+        fail_env = {**SUSE_ENV, "FAKE_UPDATE_BOOTLOADER_FAIL": "1"}
+        result = _run_with_env(runner, "configure_bootloader.sh", fail_env)
+        assert result.exit_code != 0, "a failed refresh must fail the step"
+        assert runner.file_exists(STUB_CMDLINE_REMOVING), "the unfinished removal must stay recorded"
+        assert not runner.file_exists(STUB_CMDLINE_DROPIN)
+        assert SAMPLE_CMDLINE in _entry_options(runner)
+
+        assert_exit_code(_run_with_env(runner, "uninstall_bootloader.sh", SUSE_ENV), 0)
+        assert not runner.file_exists(STUB_CMDLINE_REMOVING)
+        assert SAMPLE_CMDLINE not in _entry_options(runner)
+        assert_exit_code(_run_with_env(runner, "uninstall_bootloader_check.sh", SUSE_ENV), 0)
+    finally:
+        runner.cleanup()
+
+
 def test_configure_bootloader_suse_bls_requires_base_cmdline(base_image):
     """Without /etc/kernel/cmdline sdbootutil falls back to /proc/cmdline, so the step refuses."""
     _skip_non_suse(base_image)

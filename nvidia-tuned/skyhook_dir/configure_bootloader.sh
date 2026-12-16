@@ -263,9 +263,6 @@ remove_kernel_cmdline_dropin() {
 apply_kernel_cmdline_dropin() {
     local content="$1" backup=""
 
-    # A removal an earlier run did not finish: the new drop-in replaces it.
-    rm -f "${KERNEL_CMDLINE_REMOVING}"
-
     if [[ -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
         backup="$(mktemp)"
         cp "${KERNEL_CMDLINE_DROPIN}" "${backup}"
@@ -287,6 +284,8 @@ apply_kernel_cmdline_dropin() {
     if [[ -n "${backup}" ]]; then
         rm -f "${backup}"
     fi
+    # The refresh rebuilt the entries without any drop-in an earlier run was removing.
+    rm -f "${KERNEL_CMDLINE_REMOVING}"
 }
 
 # Drop a drop-in this package previously wrote. Called when the service gate stops
