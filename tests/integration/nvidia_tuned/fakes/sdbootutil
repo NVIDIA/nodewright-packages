@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Test double for sdbootutil. Its source names kernel/cmdline.d, which is how
+# configure_bootloader.sh recognises a version that reads cmdline.d drop-ins. `show-entry`
+# prints the options of the entry the fake update-bootloader wrote to FAKE_BLS_ENTRY.
+
+set -euo pipefail
+
+if [[ "${1:-}" != "show-entry" ]]; then
+    echo "fake sdbootutil: only show-entry is supported" >&2
+    exit 2
+fi
+
+entry="${FAKE_BLS_ENTRY:-/tmp/bls-entry.conf}"
+[[ -f "${entry}" ]] || { echo "Missing boot entry for kernel ${2:-}" >&2; exit 1; }
+sed -n 's/^options[[:space:]]\{1,\}/options\t/p' "${entry}"

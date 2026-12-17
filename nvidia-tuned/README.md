@@ -399,9 +399,23 @@ arguments. The step requires `LOADER_TYPE` `grub2` or `grub2-efi` in
 `/etc/sysconfig/bootloader` and the `$tuned_params` reference in `/etc/default/grub`,
 then runs `update-bootloader --refresh`. `configure-bootloader-check` reads the generated
 `/boot/grub2/grub.cfg` and fails unless it sets `tuned_params` to exactly the profile's
-cmdline and a `linux` line passes it. `grub2-bls` and `systemd-boot` build the kernel
-command line from boot entries instead, so the step fails on them; set
-`CONFIGURE_BOOTLOADER=false` there.
+cmdline and a `linux` line passes it.
+
+With `LOADER_TYPE` `grub2-bls` or `systemd-boot` there is no `grub.cfg`, and tuned has no
+integration for these loaders, though it still writes `/etc/tuned/bootcmdline`. SUSE's
+`update-bootloader` refreshes their boot entries with `sdbootutil`, which builds each
+entry's options from `/etc/kernel/cmdline` plus the drop-ins in `/etc/kernel/cmdline.d/`.
+The step writes `TUNED_BOOT_CMDLINE` to `/etc/kernel/cmdline.d/99-nvidia-tuned.conf` and
+runs `update-bootloader --refresh`, putting the previous drop-in back if the refresh
+fails. It never edits `/etc/kernel/cmdline`. It requires a non-empty `TUNED_BOOT_CMDLINE`,
+an `sdbootutil` that reads `cmdline.d` drop-ins, and a base command line in
+`/etc/kernel/cmdline` or `/usr/lib/kernel/cmdline` (without one `sdbootutil` falls back to
+`/proc/cmdline`, which carries the profile's arguments after the first reboot), and fails
+without any of them; on such a node fix that or set `CONFIGURE_BOOTLOADER=false`. A profile's initrd overlay
+(`TUNED_BOOT_INITRD_ADD`) is not applied on these loaders; the step warns when one is set.
+`configure-bootloader-check` fails unless the drop-in holds exactly the profile's cmdline
+and the boot entry of the running kernel, as `sdbootutil show-entry` reports it, carries
+every argument. Any other `LOADER_TYPE`, or none, fails the step.
 
 After the reboot, `post-interrupt-bootloader-check` asserts every argument in
 `/etc/tuned/bootcmdline` is present in `/proc/cmdline`. This is the check worth having:
@@ -416,6 +430,11 @@ itself: it empties `TUNED_BOOT_CMDLINE` and `TUNED_BOOT_INITRD_ADD` in `/etc/tun
 `update-bootloader --refresh`. `uninstall-bootloader-check` fails while `grub.cfg` still
 sets a non-empty `tuned_params` or `tuned_initrd`. Both act only when `LOADER_TYPE` is `grub2` or
 `grub2-efi`; any other loader does not boot from `grub.cfg`, so there is nothing to clear.
+With `grub2-bls` or `systemd-boot`, uninstall removes `/etc/kernel/cmdline.d/99-nvidia-tuned.conf`
+and runs `update-bootloader --refresh`, and `uninstall-bootloader-check` fails while that
+file exists. The drop-in is moved to `/etc/kernel/99-nvidia-tuned.conf.removing` until the
+refresh succeeds, so a removal that stops halfway is finished by the next run, and the
+check also fails while that file exists.
 
 The step supports **Debian-family distributions and SLES/openSUSE Leap**, and fails on
 anything else rather than passing quietly. Sourcing `/etc/default/grub.d/*.cfg` is a
@@ -501,7 +520,7 @@ arguments by another route.
 | `TOPO_PATH` | No | `/etc/nccl/topo.xml` | Absolute host path the bundled NCCL topology file is written to. Only used when the configured `service`/`accelerator` pair ships one (today `oci` + `gb300`); otherwise the step is a no-op. Point `NCCL_TOPO_FILE` at the same path in your workloads. |
 | `CONFIGURE_PCIE_ACS` | No | `true` | Set to `false` to skip the PCIe ACS correction and its checks. Only relevant to a `service`/`accelerator` pair that opts in (today `oci` + `gb300`). Use this on nodes whose kernel does not honour `pci=config_acs=`, where the correction cannot take effect and the post-interrupt check would otherwise fail the node. |
 | `CONFIGURE_IOMMU_PASSTHROUGH` | No | `auto` | Controls the IOMMU passthrough workaround for kernels whose arm-smmu-v3 cannot attach a PASID to an identity domain. `auto` applies it only when the running kernel is older than 6.11; `true` always applies it; `false` never does and skips the checks. Only relevant to a `service`/`accelerator` pair that opts in (today `oci` + `gb300`). Set `false` on a node whose kernel carries a backported fix that the version check cannot see. |
-| `CONFIGURE_BOOTLOADER` | No | `true` | Set to `false` to skip the bootloader drop-in step and all three of its checks. Only relevant to a service that ships `bootloader.enabled` (today `rke2`). Use it on a node whose kernel arguments are owned by something else, on any RHEL-family node, and on a SUSE node booting `grub2-bls` or `systemd-boot`, where the step fails by design (see the RKE2 tuning section above). |
+| `CONFIGURE_BOOTLOADER` | No | `true` | Set to `false` to skip the bootloader drop-in step and all three of its checks. Only relevant to a service that ships `bootloader.enabled` (today `rke2`). Use it on a node whose kernel arguments are owned by something else, on any RHEL-family node, and on a SUSE node booting `grub2-bls` or `systemd-boot` whose `sdbootutil` does not read `/etc/kernel/cmdline.d/` drop-ins, where the step fails by design (see the RKE2 tuning section above). |
 | `APT_ALLOW_INDEX_FAILURE` | No | `true` | Inherited from the `tuned` base package. Lets `apt update` fail without failing the install step, so one unreachable third-party repo in `/etc/apt/sources.list.d` cannot block the package. Set to `false` to restore strict behavior. The `apt install` that follows is unaffected and still fails if the package is genuinely unavailable. |
 
 ## Adding OS-Specific Overrides

@@ -18,7 +18,8 @@
 
 # Verifies configure_bootloader.sh left a bootloader config that will carry the profile's
 # cmdline into the next boot: the grub.d drop-in on the Debian family, the generated grub.cfg
-# on SUSE.
+# on SUSE with grub2, and the cmdline.d drop-in and boot entry on SUSE with grub2-bls or
+# systemd-boot.
 #
 # Runs before the reboot, so the running kernel still has the old command line; passing
 # only means the config resolves correctly. post_interrupt_bootloader_check.sh asserts
@@ -36,6 +37,7 @@ TUNED_BOOTCMDLINE="${TUNED_BOOTCMDLINE:-/etc/tuned/bootcmdline}"
 OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
 BOOTLOADER_SYSCONFIG="${BOOTLOADER_SYSCONFIG:-/etc/sysconfig/bootloader}"
 GRUB_CFG="${GRUB_CFG:-/boot/grub2/grub.cfg}"
+KERNEL_CMDLINE_DROPIN="${KERNEL_CMDLINE_DROPIN:-/etc/kernel/cmdline.d/99-nvidia-tuned.conf}"
 
 # Mirrors bootloader_requested() in configure_bootloader.sh.
 bootloader_requested() {
@@ -164,19 +166,75 @@ grub_cfg_tuned_params() {
     sed -n 's/^[[:space:]]*set[[:space:]]\{1,\}tuned_params="\(.*\)"[[:space:]]*$/\1/p' "${GRUB_CFG}" | tail -n 1
 }
 
+# SUSE grub2-bls and systemd-boot: the drop-in must hold exactly the profile's cmdline,
+# and the running kernel's boot entry, as sdbootutil reports it, must carry every argument.
+# All entries are refreshed together, so that one stands for the rest.
+check_bls() {
+    local expected options token tokens=() dropin_tokens=() missing=()
+
+    expected="$(tuned_cmdline)"
+    read -ra tokens <<< "${expected}"
+    if (( ${#tokens[@]} == 0 )); then
+        echo "ERROR: ${TUNED_BOOTCMDLINE} sets no TUNED_BOOT_CMDLINE arguments, so there is nothing for the bootloader to carry"
+        exit 1
+    fi
+
+    if [[ ! -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
+        echo "ERROR: the bootloader step was requested but no drop-in exists at ${KERNEL_CMDLINE_DROPIN}"
+        exit 1
+    fi
+
+    read -ra dropin_tokens <<< "$(tr '\n' ' ' < "${KERNEL_CMDLINE_DROPIN}")"
+    if [[ "${dropin_tokens[*]}" != "${tokens[*]}" ]]; then
+        echo "ERROR: ${KERNEL_CMDLINE_DROPIN} does not hold the profile's cmdline."
+        echo "  Expected: ${tokens[*]}"
+        echo "  Drop-in holds: ${dropin_tokens[*]}"
+        exit 1
+    fi
+
+    if ! options="$(sdbootutil show-entry "$(uname -r)" 2>/dev/null | awk -F'\t' '$1 == "options" { print $2 }')" \
+        || [[ -z "${options}" ]]; then
+        echo "ERROR: could not read the options of the boot entry for kernel $(uname -r) with sdbootutil show-entry,"
+        echo "  so whether the next boot carries the profile's cmdline is unknown."
+        exit 1
+    fi
+
+    for token in "${tokens[@]}"; do
+        case " ${options} " in
+            *" ${token} "*) ;;
+            *) missing+=("${token}") ;;
+        esac
+    done
+
+    if (( ${#missing[@]} > 0 )); then
+        echo "ERROR: the boot entry for kernel $(uname -r) does not carry the profile's cmdline."
+        echo "  Missing: ${missing[*]}"
+        echo "  Entry options: ${options}"
+        echo "  update-bootloader --refresh regenerates the entries from /etc/kernel/cmdline and cmdline.d."
+        exit 1
+    fi
+
+    echo "Verified the boot entry carries the profile cmdline from ${KERNEL_CMDLINE_DROPIN}; pending reboot"
+    echo "  ${expected}"
+}
+
 # SUSE: grub.cfg is what the next boot reads, so verify that rather than its inputs. It
 # must set tuned_params to the profile's cmdline and pass $tuned_params on a linux line.
 # The second half is how SLES 15 SP7 failed: tuned_params defined and never used.
 check_tuned_native() {
     local loader expected defined tokens=() defined_tokens=()
 
-    # Reachable only if configure_bootloader.sh was bypassed; it fails on these loaders.
+    # Reachable only if configure_bootloader.sh was bypassed; it fails on other loaders.
     # Passing here could certify a stale grub.cfg the node does not boot from.
     loader="$(bootloader_loader_type)"
     case "${loader}" in
         grub2 | grub2-efi) ;;
+        grub2-bls | systemd-boot)
+            check_bls
+            return
+            ;;
         *)
-            echo "ERROR: LOADER_TYPE=${loader:-<unset>} in ${BOOTLOADER_SYSCONFIG} does not boot from tuned's grub2 integration."
+            echo "ERROR: LOADER_TYPE=${loader:-<unset>} in ${BOOTLOADER_SYSCONFIG} is not a loader this step configures."
             echo "  Set CONFIGURE_BOOTLOADER=false to skip this step."
             exit 1
             ;;

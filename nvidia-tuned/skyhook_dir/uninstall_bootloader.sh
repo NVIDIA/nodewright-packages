@@ -41,6 +41,10 @@
 # the loaders configure_bootloader.sh accepts: any other does not boot from grub.cfg, so
 # what it sets reaches no kernel and the refresh would not clear it.
 #
+# On SUSE with grub2-bls or systemd-boot, configure_bootloader.sh carried the cmdline in
+# /etc/kernel/cmdline.d/99-nvidia-tuned.conf instead, so this step removes that file and
+# refreshes the boot entries. tuned's bootcmdline is left alone: nothing reads it there.
+#
 # Takes effect on the next boot, like the change it reverts.
 
 set -euo pipefail
@@ -50,6 +54,9 @@ TUNED_BOOTCMDLINE="${TUNED_BOOTCMDLINE:-/etc/tuned/bootcmdline}"
 OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
 GRUB_CFG="${GRUB_CFG:-/boot/grub2/grub.cfg}"
 BOOTLOADER_SYSCONFIG="${BOOTLOADER_SYSCONFIG:-/etc/sysconfig/bootloader}"
+KERNEL_CMDLINE_DROPIN="${KERNEL_CMDLINE_DROPIN:-/etc/kernel/cmdline.d/99-nvidia-tuned.conf}"
+# Mirrors configure_bootloader.sh: a drop-in waiting here is a removal that did not finish.
+KERNEL_CMDLINE_REMOVING="$(dirname "$(dirname "${KERNEL_CMDLINE_DROPIN}")")/$(basename "${KERNEL_CMDLINE_DROPIN}").removing"
 
 # Mirrors DROPIN_MARKER in configure_bootloader.sh.
 DROPIN_MARKER="Managed by the nvidia-tuned Skyhook package (configure_bootloader.sh)"
@@ -137,6 +144,28 @@ grub_cfg_value() {
     sed -n "s/^[[:space:]]*set[[:space:]]\{1,\}$1=\"\(.*\)\"[[:space:]]*\$/\1/p" "${GRUB_CFG}" | tail -n 1
 }
 
+# SUSE grub2-bls and systemd-boot: remove the cmdline.d drop-in and refresh the entries.
+# The drop-in waits at KERNEL_CMDLINE_REMOVING until the refresh succeeds, so an
+# interrupted run is finished by a retry, and a failed refresh puts it back.
+clear_bls() {
+    if [[ -f "${KERNEL_CMDLINE_DROPIN}" ]]; then
+        mv -f "${KERNEL_CMDLINE_DROPIN}" "${KERNEL_CMDLINE_REMOVING}"
+    fi
+    if [[ ! -f "${KERNEL_CMDLINE_REMOVING}" ]]; then
+        echo "No ${KERNEL_CMDLINE_DROPIN}; nothing to remove"
+        return 0
+    fi
+
+    if ! refresh_bootloader; then
+        mv -f "${KERNEL_CMDLINE_REMOVING}" "${KERNEL_CMDLINE_DROPIN}"
+        echo "ERROR: could not refresh the boot entries; restored ${KERNEL_CMDLINE_DROPIN}"
+        return 1
+    fi
+
+    rm -f "${KERNEL_CMDLINE_REMOVING}"
+    echo "Removed ${KERNEL_CMDLINE_DROPIN}; a reboot is required to drop the profile cmdline"
+}
+
 # SUSE: tuned's full rollback, done here so it does not depend on the daemon running.
 clear_tuned_native() {
     # A drop-in this package wrote before SUSE support: grub2-mkconfig never read it, so
@@ -150,6 +179,10 @@ clear_tuned_native() {
     loader="$(bootloader_loader_type)"
     case "${loader}" in
         grub2 | grub2-efi) ;;
+        grub2-bls | systemd-boot)
+            clear_bls
+            return
+            ;;
         *)
             echo "LOADER_TYPE=${loader:-<unset>} in ${BOOTLOADER_SYSCONFIG} does not boot from ${GRUB_CFG}; nothing to remove"
             return 0
